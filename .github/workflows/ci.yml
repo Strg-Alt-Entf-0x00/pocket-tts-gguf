@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: ${{ matrix.os }} / ${{ matrix.profile }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            profile: host
+            cmake_args: ""
+          - os: ubuntu-latest
+            profile: portable
+            cmake_args: -DPOCKET_TTS_GGML_HOST_OPTIMIZATION=OFF
+          - os: macos-latest
+            profile: host
+            cmake_args: ""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B .builds/ci-${{ matrix.profile }} \
+            -DPOCKET_TTS_BUILD_TESTS=ON \
+            -DPOCKET_TTS_FETCH_DEPENDENCIES=ON \
+            ${{ matrix.cmake_args }}
+
+      - name: Build
+        shell: bash
+        run: cmake --build .builds/ci-${{ matrix.profile }} --parallel --config Release
+
+      - name: Test
+        shell: bash
+        run: ctest --test-dir .builds/ci-${{ matrix.profile }} -C Release --output-on-failure
+
+      - name: Install Windows CPU package tree
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: cmake --install .builds/ci-host --config Release --prefix "$env:GITHUB_WORKSPACE\.dist\CPU\Release"
+
+      - name: Package Windows CPU release
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: ./package-release.ps1 -Profile CPU
+
+      - name: Package source archive
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: ./package-source.ps1
+
+  windows-arm64:
+    name: Windows ARM64 / ${{ matrix.profile }} Release
+    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: CPU
+            shared: OFF
+          - profile: CPU-SHARED
+            shared: ON
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure ARM64 Release
+        shell: pwsh
+        run: |
+          cmake -S . -B ".builds/ci-arm64-${{ matrix.profile }}" -A ARM64 `
+            -DCMAKE_INSTALL_PREFIX="$env:GITHUB_WORKSPACE\.dist\${{ matrix.profile }}-ARM64\Release" `
+            -DPOCKET_TTS_BUILD_TESTS=ON `
+            -DPOCKET_TTS_FETCH_DEPENDENCIES=ON `
+            -DPOCKET_TTS_BUILD_SHARED=${{ matrix.shared }}
+
+      - name: Build ARM64 Release
+        shell: pwsh
+        run: cmake --build ".builds/ci-arm64-${{ matrix.profile }}" --config Release --parallel 2
+
+      - name: Test ARM64 Release
+        shell: pwsh
+        run: ctest --test-dir ".builds/ci-arm64-${{ matrix.profile }}" -C Release --output-on-failure
+
+      - name: Install and package ARM64 Release
+        shell: pwsh
+        run: |
+          cmake --install ".builds/ci-arm64-${{ matrix.profile }}" --config Release
+          ./package-release.ps1 -Profile ${{ matrix.profile }} -Architecture ARM64
+
+  sanitizer:
+    name: ubuntu-latest / asan-ubsan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure ASan + UBSan
+        shell: bash
+        run: |
+          cmake -S . -B .builds/ci-asan \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DPOCKET_TTS_BUILD_TESTS=ON \
+            -DPOCKET_TTS_FETCH_DEPENDENCIES=ON \
+            -DPOCKET_TTS_GGML_HOST_OPTIMIZATION=OFF
+
+      - name: Build
+        shell: bash
+        run: cmake --build .builds/ci-asan --parallel
+
+      - name: Test under ASan + UBSan
+        shell: bash
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: ctest --test-dir .builds/ci-asan --output-on-failure --exclude-regex pocket-tts-installed-package-test
+
+  tsan:
+    name: ubuntu-latest / tsan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure TSan
+        shell: bash
+        run: |
+          # GGML's OpenMP graph triggers a TSan report; keep this job focused on non-OpenMP threading.
+          cmake -S . -B .builds/ci-tsan \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DGGML_OPENMP=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=TRUE \
+            -DPOCKET_TTS_BUILD_TESTS=ON \
+            -DPOCKET_TTS_FETCH_DEPENDENCIES=ON \
+            -DPOCKET_TTS_GGML_HOST_OPTIMIZATION=OFF
+
+      - name: Build concurrency tests
+        shell: bash
+        run: cmake --build .builds/ci-tsan --parallel --target pocket-tts-hardening-test pocket-tts-c-api-test
+
+      - name: Test under TSan
+        shell: bash
+        env:
+          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
+        run: ctest --test-dir .builds/ci-tsan --output-on-failure -R "^(pocket-tts-hardening-test|pocket-tts-c-api-test)$"
+
+

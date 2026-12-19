@@ -1,0 +1,23 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads REQUIRED)
+find_dependency(ggml 1.3.0 CONFIG REQUIRED)
+find_dependency(yyjson CONFIG REQUIRED)
+if(@POCKET_TTS_USE_OPENMP@)
+    find_dependency(OpenMP COMPONENTS CXX)
+endif()
+
+if(NOT TARGET pocket-tts-ggml-dependency)
+    add_library(pocket-tts-ggml-dependency INTERFACE IMPORTED)
+    set_property(TARGET pocket-tts-ggml-dependency PROPERTY
+        INTERFACE_LINK_LIBRARIES ggml::ggml)
+endif()
+if(NOT TARGET pocket-tts-yyjson-dependency)
+    add_library(pocket-tts-yyjson-dependency INTERFACE IMPORTED)
+    set_property(TARGET pocket-tts-yyjson-dependency PROPERTY
+        INTERFACE_LINK_LIBRARIES yyjson::yyjson)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/pocket-tts-gguf-targets.cmake")
+check_required_components(pocket-tts-gguf)
