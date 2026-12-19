@@ -5,6 +5,10 @@ release entries.
 
 ## Unreleased
 
+- Added public native and matched-reference benchmark scripts under
+  `benchmarks/`; model, voice, tokenizer, executable, corpus, and reference-root
+  paths are explicit arguments or environment overrides, and benchmark outputs
+  use the ignored local `.data/` directory.
 - Decouple real-model native inference tests from developer-local model
   directories by exposing explicit optional CMake file paths. Add an opt-in,
   non-installed Qt manual workbench that drives the generator CLI and exposes
@@ -69,7 +73,7 @@ release entries.
     `*_refl` preset aliases (`french_24l`, `spanish_24l`, `italian_24l`,
     `portuguese_24l`, `dutch_24l`, `english_*_refl_2026-10`) in
     `src/pocket_tts/engine_text.cpp`.
-  - Extended `tools-py/pocket_tts_benchmark.py` with phase-tolerant STFT
+  - Extended `benchmarks/benchmark_pocket_tts_matched.py` with phase-tolerant STFT
     audio metrics (`log_spectral_distance_db`, `spectral_convergence`,
     `native_rms_dbfs`, `reference_rms_dbfs`, `duration_ratio`) and unit tests
     in `tests-py/test_pocket_tts_benchmark.py` (backward-compatible JSON/MD
