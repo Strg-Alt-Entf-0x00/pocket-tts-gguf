@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -21,6 +21,7 @@ import numpy as np
 import scipy.io.wavfile
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PINNED_REFERENCE_COMMIT = "796abfa0037a4172e9334566b3cfbf6df8eec240"
 DEFAULT_VOICE = PROJECT_ROOT / ".models" / "py" / "alba.safetensors"
 NATIVE_EXECUTABLE = (
     PROJECT_ROOT
@@ -85,7 +86,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--reference-root",
         type=Path,
-        default=PROJECT_ROOT / ".reference_codes" / "pocket-tts-main",
+        default=PROJECT_ROOT
+        / ".builds"
+        / "benchmark-deps"
+        / "references"
+        / "pocket-tts",
     )
     parser.add_argument("--text", default="This is a longer test.")
     parser.add_argument("--repeats", type=int, default=5)
@@ -114,7 +119,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output-directory",
         type=Path,
-        default=PROJECT_ROOT / ".data" / "benchmarks",
+        default=PROJECT_ROOT / ".data" / "benchmarks" / "pocket-tts-matched",
     )
     return parser.parse_args()
 
@@ -125,6 +130,45 @@ def paired_execution_order(run_index: int) -> tuple[str, str]:
         if run_index % 2
         else ("reference", "native")
     )
+
+def verify_reference_checkout(reference_root: Path) -> str:
+    commit = subprocess.run(
+        ["git", "-C", str(reference_root), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if commit != PINNED_REFERENCE_COMMIT:
+        raise SystemExit(
+            "The Pocket TTS reference is not at the pinned revision "
+            f"{PINNED_REFERENCE_COMMIT}; fetch it with "
+            "benchmarks/fetch_reference_sources.ps1."
+        )
+    status = subprocess.run(
+        ["git", "-C", str(reference_root), "status", "--porcelain", "--untracked-files=all"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    if status:
+        raise SystemExit("The pinned Pocket TTS reference checkout is not clean.")
+    return commit
+
+
+def summarize_latency(values: list[float]) -> dict[str, float | int]:
+    ordered = sorted(values)
+    if not ordered:
+        raise ValueError("Latency summary requires at least one sample.")
+    p95_rank = max(1, math.ceil(0.95 * len(ordered)))
+    return {
+        "count": len(ordered),
+        "mean_seconds": statistics.fmean(ordered),
+        "median_seconds": statistics.median(ordered),
+        "p95_nearest_rank_seconds": ordered[p95_rank - 1],
+        "min_seconds": ordered[0],
+        "max_seconds": ordered[-1],
+        "population_stddev_seconds": statistics.pstdev(ordered),
+    }
 
 
 def native_voice_arguments(voice_path: Path, clone_voice: bool) -> list[str]:
@@ -484,7 +528,7 @@ def summarize(records: list[dict], audio_duration_seconds: float) -> dict:
         for record in records
         if record["peak_commit_bytes"] is not None
     ]
-    return {
+    summary = {
         "runs": len(records),
         "median_wall_seconds": statistics.median(
             record["wall_seconds"] for record in records
@@ -547,17 +591,24 @@ def summarize(records: list[dict], audio_duration_seconds: float) -> dict:
             else None
         ),
     }
+    summary["wall_latency_seconds"] = summarize_latency(
+        [record["wall_seconds"] for record in records]
+    )
+    summary["generation_latency_seconds"] = summarize_latency(
+        [record[generation_key] for record in records]
+    )
+    return summary
 
 
 def render_markdown(report: dict) -> str:
-    native = report["results"]["native"]
-    reference = report["results"]["reference"]
-    native_summary = native["summary"]
-    reference_summary = reference["summary"]
+    native = report["measurements"]["native"]
+    reference = report["measurements"]["reference"]
+    native_summary = report["summary"]["native"]
+    reference_summary = report["summary"]["reference"]
     parity = report["audio_comparison"]
     memory_mib = 1024 * 1024
-    reference_device = reference["runs"][0]["device"]
-    reference_device_name = reference["runs"][0].get("device_name")
+    reference_device = reference[0]["device"]
+    reference_device_name = reference[0].get("device_name")
     if reference_device_name:
         reference_device = f"{reference_device} ({reference_device_name})"
 
@@ -585,25 +636,31 @@ def render_markdown(report: dict) -> str:
         f"- CPU: {report['environment']['processor']} "
         f"({report['environment']['logical_cpu_count']} logical CPUs)",
         f"- OS: {report['environment']['platform']}",
-        f"- Compute: native {native['runs'][0].get('ggml_backend', 'unspecified')} "
+        f"- Reference commit: `{report['software']['reference_source_commit']}`",
+        f"- Compute: native {native[0].get('ggml_backend', 'unspecified')} "
         f"OMP_NUM_THREADS={report['settings']['threads']}; "
         f"reference {reference_device} with "
-        f"{reference['runs'][0]['torch_threads']} PyTorch threads",
+        f"{reference[0]['torch_threads']} PyTorch threads",
         "",
         "| Implementation | Median model load (s) | Median voice load (s) | "
-        "Median generation (s) | Median end-to-end (s) | Generation RTF |",
-        "| --- | ---: | ---: | ---: | ---: | ---: |",
+        "Median generation (s) | Generation p95 (s) | Median end-to-end (s) | "
+        "End-to-end p95 (s) | Generation RTF |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         "| Native C++ | "
         f"{native_summary['median_model_load_seconds']:.3f} | "
         f"{format_seconds(native_summary['median_voice_load_seconds'])} | "
         f"{native_summary['median_generation_seconds']:.3f} | "
+        f"{native_summary['generation_latency_seconds']['p95_nearest_rank_seconds']:.3f} | "
         f"{native_summary['median_wall_seconds']:.3f} | "
+        f"{native_summary['wall_latency_seconds']['p95_nearest_rank_seconds']:.3f} | "
         f"{native_summary['generation_real_time_factor']:.3f} |",
         "| PyTorch reference | "
         f"{reference_summary['median_model_load_seconds']:.3f} | "
         f"{format_seconds(reference_summary['median_voice_load_seconds'])} | "
         f"{reference_summary['median_generation_seconds']:.3f} | "
+        f"{reference_summary['generation_latency_seconds']['p95_nearest_rank_seconds']:.3f} | "
         f"{reference_summary['median_wall_seconds']:.3f} | "
+        f"{reference_summary['wall_latency_seconds']['p95_nearest_rank_seconds']:.3f} | "
         f"{reference_summary['generation_real_time_factor']:.3f} |",
         "",
         "Median peak process memory:",
@@ -636,7 +693,7 @@ def render_markdown(report: dict) -> str:
         ("mimi_decoder_convtranspose_seconds", "Mimi decoder ConvTranspose"),
     ):
         lines.append(
-            f"- {label}: {statistics.median(record[metric] for record in native['runs']):.3f} s"
+            f"- {label}: {statistics.median(record[metric] for record in native):.3f} s"
         )
     for key, label in (
         ("flow_backbone_layer_seconds", "Flow backbone"),
@@ -660,10 +717,10 @@ def render_markdown(report: dict) -> str:
         ),
     ):
         lines.extend(["", f"{label} layer medians:", ""])
-        count = len(native["runs"][0][key])
+        count = len(native[0][key])
         for index in range(count):
             median_seconds = statistics.median(
-                record[key][index] for record in native["runs"]
+                record[key][index] for record in native
             )
             lines.append(f"- Layer {index}: {median_seconds:.3f} s")
     lines.extend(
@@ -708,7 +765,7 @@ def render_markdown(report: dict) -> str:
                 [
                     f"- Common-prefix comparison: {prefix['compared_samples']} "
                     f"samples ("
-                    f"{prefix['compared_samples'] / report['results']['native']['runs'][0]['sample_rate']:.3f} s)",
+                    f"{prefix['compared_samples'] / report['measurements']['native'][0]['sample_rate']:.3f} s)",
                     f"- Common-prefix maximum PCM delta: "
                     f"{prefix['max_pcm_delta']} int16 steps",
                     f"- Common-prefix PCM RMSE: {prefix['pcm_rmse']:.3f} int16 steps",
@@ -807,9 +864,11 @@ def main() -> int:
     for name, path in required_paths.items():
         if not path.exists():
             raise SystemExit(f"Missing {name}: {path}")
+    reference_commit = verify_reference_checkout(args.reference_root)
 
-    timestamp = datetime.now().astimezone()
-    run_directory = args.output_directory / timestamp.strftime("%Y-%m-%d_%H-%M-%S")
+    started_at = datetime.now(timezone.utc)
+    run_id = started_at.strftime("%Y%m%dT%H%M%S%fZ")
+    run_directory = args.output_directory / run_id
     run_directory.mkdir(parents=True, exist_ok=False)
     voice_source = args.voice
     if clone_voice:
@@ -1056,14 +1115,61 @@ def main() -> int:
         "tokenizer_model": sha256(args.tokenizer),
         "reference_tokenizer": sha256(args.reference_tokenizer),
     }
+    native_summary = summarize(native_records, native_audio_duration)
+    reference_summary = summarize(reference_records, reference_audio_duration)
+    completed_at = datetime.now(timezone.utc)
     report = {
-        "generated_at": timestamp.isoformat(timespec="seconds"),
+        "schema_version": 1,
+        "benchmark": "pocket-tts.matched-inference",
+        "run_id": run_id,
+        "started_at_utc": started_at.isoformat(timespec="milliseconds").replace(
+            "+00:00", "Z"
+        ),
+        "completed_at_utc": completed_at.isoformat(timespec="milliseconds").replace(
+            "+00:00", "Z"
+        ),
+        "generated_at": completed_at.isoformat(timespec="seconds").replace(
+            "+00:00", "Z"
+        ),
+        "workload": {
+            "settings": {
+                "language": args.language,
+                "text": args.text,
+                "seed": args.seed,
+                "temperature": args.temperature,
+                "eos_threshold": args.eos_threshold,
+                "sampler_decode_steps": args.sampler_decode_steps,
+                "max_frames": args.max_frames,
+                "max_tokens": args.max_tokens,
+                "repeats": args.repeats,
+                "warmups": 0,
+            },
+            "fresh_process_per_sample": True,
+            "paired_execution_order": "alternating",
+        },
         "environment": {
             "platform": platform.platform(),
             "processor": processor_name(),
             "logical_cpu_count": os.cpu_count(),
             "python": platform.python_version(),
             "memory_profiler": native_records[0]["profiler"],
+        },
+        "software": {
+            "native_executable_sha256": artifacts["native_executable"],
+            "reference_source_commit": reference_commit,
+        },
+        "inputs": {
+            key: value
+            for key, value in artifacts.items()
+            if key != "native_executable"
+        },
+        "measurements": {
+            "native": native_records,
+            "reference": reference_records,
+        },
+        "summary": {
+            "native": native_summary,
+            "reference": reference_summary,
         },
         "settings": {
             "language": args.language,
@@ -1096,20 +1202,6 @@ def main() -> int:
             ),
         },
         "artifacts": artifacts,
-        "results": {
-            "native": {
-                "summary": summarize(
-                    native_records, native_audio_duration
-                ),
-                "runs": native_records,
-            },
-            "reference": {
-                "summary": summarize(
-                    reference_records, reference_audio_duration
-                ),
-                "runs": reference_records,
-            },
-        },
         "audio_comparison": audio_comparison,
     }
     json_path = run_directory / "report.json"
