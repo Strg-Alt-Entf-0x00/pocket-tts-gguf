@@ -1,9 +1,9 @@
 # Pocket TTS GGUF
 
 [![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](https://github.com/Strg-Alt-Entf-0x00/pocket-tts-gguf)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
 [![CI](https://github.com/Strg-Alt-Entf-0x00/pocket-tts-gguf/actions/workflows/ci.yml/badge.svg)](https://github.com/Strg-Alt-Entf-0x00/pocket-tts-gguf/actions/workflows/ci.yml)
-[![C++](https://img.shields.io/badge/C++-20-orange.svg)](https://isocpp.org/)
+[![C++ standard](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://isocpp.org/)
 
 A native C++20 inference library and CLI component for Pocket TTS built on
 GGML 1.3.0, yyjson, and SentencePiece. The engine loads Pocket TTS models
