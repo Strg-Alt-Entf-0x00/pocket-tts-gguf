@@ -9,6 +9,8 @@ endif()
 set(install_directory "${PACKAGE_TEST_DIR}/install")
 set(consumer_build_directory "${PACKAGE_TEST_DIR}/consumer-build")
 
+file(REMOVE_RECURSE "${install_directory}")
+
 execute_process(
     COMMAND "${CMAKE_COMMAND}" --install "${PROJECT_BUILD_DIR}"
         --prefix "${install_directory}" --config "${CONFIGURATION}"
@@ -25,9 +27,10 @@ set(required_license_files
     yyjson-LICENSE
     sentencepiece-LICENSE
     absl-LICENSE
+    protobuf-LICENSE
+    utf8-range-LICENSE
     darts-clone-LICENSE
-    esaxx-LICENSE
-    protobuf-lite-LICENSE
+    libsais-LICENSE
 )
 foreach(license_file IN LISTS required_license_files)
     if(NOT EXISTS "${install_directory}/${LICENSE_INSTALL_DIR}/${license_file}")

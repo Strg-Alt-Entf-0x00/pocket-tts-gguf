@@ -1,0 +1,34 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -182,5 +182,9 @@ if (SPM_ABSL_PROVIDER STREQUAL "module")
+   include(FetchContent)
+-  set(ABSL_ENABLE_INSTALL ON CACHE BOOL "Enable abseil install" FORCE)
++  if(SPM_IS_TOP_LEVEL)
++    set(ABSL_ENABLE_INSTALL ON CACHE BOOL "Enable abseil install" FORCE)
++  else()
++    set(ABSL_ENABLE_INSTALL OFF CACHE BOOL "Enable abseil install" FORCE)
++  endif()
+   set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "Propagate CXX std for abseil" FORCE)
+   FetchContent_Declare(
+     abseil-cpp
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 4198cfe..a1d9e28 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -331,6 +331,7 @@ if (SPM_ENABLE_NFKC_COMPILE)
+ # ==============================================================================
+ # 6. Installation & CMake Package Configuration Export
+ # ==============================================================================
++if (SPM_IS_TOP_LEVEL)
+ if (SPM_ENABLE_SHARED)
+   set(SPM_LIB_TARGETS sentencepiece sentencepiece_train)
+   set(SPM_EXTRA_INSTALL_LIBS sentencepiece-static sentencepiece_train-static)
+@@ -422,6 +423,7 @@ install(
+     ${SPM_MODEL_PROTO_HDRS}
+   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+ )
++endif()
+ 
+ # ==============================================================================
+ # 8. Testing & Benchmarks

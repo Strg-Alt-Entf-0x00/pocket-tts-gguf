@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 project(pocket_tts_gguf VERSION 0.1.0 LANGUAGES C CXX)
+if(POLICY CMP0194)
+    cmake_policy(SET CMP0194 OLD)
+    # ggml 1.3.0 enables ASM with MSVC even though cl is not an assembler.
+    set(CMAKE_POLICY_DEFAULT_CMP0194 OLD)
+endif()
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -86,18 +91,31 @@ if(POCKET_TTS_FETCH_DEPENDENCIES)
     )
     FetchContent_MakeAvailable(yyjson)
 
+    set(sentencepiece_fetch_options)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+        set(sentencepiece_fetch_options EXCLUDE_FROM_ALL)
+    endif()
     FetchContent_Declare(
         sentencepiece
+        ${sentencepiece_fetch_options}
         GIT_REPOSITORY https://github.com/google/sentencepiece.git
-        GIT_TAG v0.2.1
+        GIT_TAG v0.2.3
         GIT_SHALLOW TRUE
+        PATCH_COMMAND "${CMAKE_COMMAND}"
+            "-DSENTENCEPIECE_SOURCE_DIR=<SOURCE_DIR>"
+            "-DSENTENCEPIECE_PATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/cmake/patches/sentencepiece-v0.2.3-embedded-install.patch"
+            -P "${CMAKE_CURRENT_LIST_DIR}/cmake/ApplySentencePiecePatch.cmake"
     )
-    set(SPM_ENABLE_SHARED OFF CACHE BOOL "" FORCE)
+    set(SPM_ENABLE_SHARED ON CACHE BOOL "" FORCE)
+    set(SPM_ENABLE_LITE OFF CACHE BOOL "" FORCE)
     set(SPM_ENABLE_TCMALLOC OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(sentencepiece)
+    FetchContent_GetProperties(abseil-cpp SOURCE_DIR POCKET_TTS_ABSEIL_SOURCE_DIR)
+    FetchContent_GetProperties(protobuf SOURCE_DIR POCKET_TTS_PROTOBUF_SOURCE_DIR)
 else()
     find_package(ggml 1.3.0 CONFIG REQUIRED)
     find_package(yyjson CONFIG REQUIRED)
+    find_package(sentencepiece CONFIG REQUIRED)
 endif()
 
 if(POCKET_TTS_GGML_CUDA)
@@ -125,14 +143,38 @@ if(OpenMP_CXX_FOUND)
     set(POCKET_TTS_USE_OPENMP ON)
 endif()
 
-if(NOT TARGET sentencepiece-static)
+if(NOT TARGET sentencepiece::sentencepiece)
     message(FATAL_ERROR
-        "The sentencepiece-static target is required. Enable "
+        "The sentencepiece::sentencepiece target is required. Enable "
         "POCKET_TTS_FETCH_DEPENDENCIES or provide that target from a parent project.")
+endif()
+if(NOT TARGET absl::status)
+    find_package(absl CONFIG REQUIRED)
 endif()
 
 if(NOT TARGET yyjson::yyjson)
     add_library(yyjson::yyjson ALIAS yyjson)
+endif()
+
+add_library(pocket-tts-sentencepiece-runtime SHARED
+    src/pocket_tts/sentencepiece_runtime.cpp
+)
+add_library(pocket-tts::sentencepiece-runtime ALIAS
+    pocket-tts-sentencepiece-runtime)
+set_target_properties(pocket-tts-sentencepiece-runtime PROPERTIES
+    WINDOWS_EXPORT_ALL_SYMBOLS ON)
+target_link_libraries(pocket-tts-sentencepiece-runtime
+    PRIVATE sentencepiece::sentencepiece absl::status)
+target_compile_features(pocket-tts-sentencepiece-runtime PUBLIC cxx_std_20)
+
+if(MSVC)
+    target_compile_options(pocket-tts-sentencepiece-runtime
+        PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(pocket-tts-sentencepiece-runtime
+        PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+else()
+    target_compile_options(pocket-tts-sentencepiece-runtime
+        PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 add_library(pocket-tts-ggml-dependency INTERFACE IMPORTED GLOBAL)
@@ -159,8 +201,6 @@ add_library(pocket-tts-core ${POCKET_TTS_CORE_LIB_TYPE}
 )
 add_library(pocket-tts::core ALIAS pocket-tts-core)
 set_target_properties(pocket-tts-core PROPERTIES EXPORT_NAME core)
-set_target_properties(sentencepiece-static PROPERTIES EXPORT_NAME sentencepiece)
-add_library(pocket-tts::sentencepiece ALIAS sentencepiece-static)
 if(POCKET_TTS_BUILD_SHARED)
     set_target_properties(pocket-tts-core PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
     target_compile_definitions(pocket-tts-core
@@ -172,14 +212,11 @@ target_include_directories(pocket-tts-core
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
-    PRIVATE
-        $<$<BOOL:${sentencepiece_SOURCE_DIR}>:${sentencepiece_SOURCE_DIR}/src>
 )
 target_link_libraries(pocket-tts-core
     PRIVATE
         pocket-tts-ggml-dependency
-        "$<BUILD_INTERFACE:pocket-tts::sentencepiece>"
-        "$<INSTALL_INTERFACE:pocket-tts::sentencepiece>"
+        "$<BUILD_INTERFACE:pocket-tts::sentencepiece-runtime>"
         pocket-tts-yyjson-dependency
 )
 if(POCKET_TTS_USE_OPENMP)
@@ -256,13 +293,59 @@ install(TARGETS
     pocket-tts-converter
     pocket-tts-convert
     pocket-tts-generate
-    sentencepiece-static
     EXPORT pocket-tts-gguf-targets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
     INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
 )
+install(TARGETS pocket-tts-sentencepiece-runtime
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+if(POCKET_TTS_FETCH_DEPENDENCIES)
+    set_target_properties(sentencepiece PROPERTIES INSTALL_RPATH "")
+    install(TARGETS sentencepiece
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    )
+    if(WIN32)
+        foreach(runtime_target IN ITEMS
+                abseil_dll libprotobuf-lite utf8_validity)
+            if(TARGET ${runtime_target})
+                get_target_property(runtime_target_type
+                    ${runtime_target} TYPE)
+                if(runtime_target_type STREQUAL "SHARED_LIBRARY")
+                    install(FILES "$<TARGET_FILE:${runtime_target}>"
+                        DESTINATION "${CMAKE_INSTALL_BINDIR}")
+                endif()
+            endif()
+        endforeach()
+    endif()
+endif()
+set(POCKET_TTS_SENTENCEPIECE_TARGETS_FILE
+    "${CMAKE_CURRENT_BINARY_DIR}/pocket-tts-gguf-sentencepiece-runtime-target.cmake")
+string(CONCAT POCKET_TTS_SENTENCEPIECE_TARGETS_CONTENT
+"if(NOT TARGET pocket-tts::sentencepiece-runtime)\n"
+"    add_library(pocket-tts::sentencepiece-runtime SHARED IMPORTED)\n"
+"    if(WIN32)\n"
+"        set_target_properties(pocket-tts::sentencepiece-runtime PROPERTIES\n"
+"            IMPORTED_LOCATION \"\${PACKAGE_PREFIX_DIR}/${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:pocket-tts-sentencepiece-runtime>\"\n"
+"            IMPORTED_IMPLIB \"\${PACKAGE_PREFIX_DIR}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_LINKER_FILE_NAME:pocket-tts-sentencepiece-runtime>\")\n"
+"    else()\n"
+"        set_target_properties(pocket-tts::sentencepiece-runtime PROPERTIES\n"
+"            IMPORTED_LOCATION \"\${PACKAGE_PREFIX_DIR}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:pocket-tts-sentencepiece-runtime>\")\n"
+"    endif()\n"
+"endif()\n"
+)
+file(GENERATE
+    OUTPUT "${POCKET_TTS_SENTENCEPIECE_TARGETS_FILE}"
+    CONTENT "${POCKET_TTS_SENTENCEPIECE_TARGETS_CONTENT}"
+)
+install(FILES "${POCKET_TTS_SENTENCEPIECE_TARGETS_FILE}"
+    DESTINATION "${POCKET_TTS_CMAKE_INSTALL_DIR}")
 install(DIRECTORY include/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(EXPORT pocket-tts-gguf-targets
     FILE pocket-tts-gguf-targets.cmake
@@ -299,19 +382,23 @@ if(POCKET_TTS_FETCH_DEPENDENCIES)
         DESTINATION "${POCKET_TTS_LICENSE_INSTALL_DIR}"
         RENAME sentencepiece-LICENSE)
     install(FILES
-        "${sentencepiece_SOURCE_DIR}/third_party/absl/LICENSE"
+        "${POCKET_TTS_ABSEIL_SOURCE_DIR}/LICENSE"
         DESTINATION "${POCKET_TTS_LICENSE_INSTALL_DIR}"
         RENAME absl-LICENSE)
+    install(FILES
+        "${POCKET_TTS_PROTOBUF_SOURCE_DIR}/LICENSE"
+        DESTINATION "${POCKET_TTS_LICENSE_INSTALL_DIR}"
+        RENAME protobuf-LICENSE)
+    install(FILES
+        "${POCKET_TTS_PROTOBUF_SOURCE_DIR}/third_party/utf8_range/LICENSE"
+        DESTINATION "${POCKET_TTS_LICENSE_INSTALL_DIR}"
+        RENAME utf8-range-LICENSE)
     install(FILES
         "${sentencepiece_SOURCE_DIR}/third_party/darts_clone/LICENSE"
         DESTINATION "${POCKET_TTS_LICENSE_INSTALL_DIR}"
         RENAME darts-clone-LICENSE)
     install(FILES
-        "${sentencepiece_SOURCE_DIR}/third_party/esaxx/LICENSE"
+        "${sentencepiece_SOURCE_DIR}/third_party/libsais/LICENSE"
         DESTINATION "${POCKET_TTS_LICENSE_INSTALL_DIR}"
-        RENAME esaxx-LICENSE)
-    install(FILES
-        "${sentencepiece_SOURCE_DIR}/third_party/protobuf-lite/LICENSE"
-        DESTINATION "${POCKET_TTS_LICENSE_INSTALL_DIR}"
-        RENAME protobuf-lite-LICENSE)
+        RENAME libsais-LICENSE)
 endif()

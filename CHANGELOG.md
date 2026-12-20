@@ -5,6 +5,10 @@ release entries.
 
 ## Unreleased
 
+- Update SentencePiece to v0.2.3 and package its shared runtime library so the
+  module-built Abseil/Protobuf targets remain encapsulated behind the installed
+  Pocket TTS target; apply a small embedded-build patch to avoid SentencePiece's
+  invalid standalone install export.
 - Added public native and matched-reference benchmark scripts under
   `benchmarks/`; model, voice, tokenizer, executable, corpus, and reference-root
   paths are explicit arguments or environment overrides, and benchmark outputs

@@ -290,7 +290,7 @@ when converting to signed 16-bit PCM.
 - CMake 3.21 or newer
 - A C++20 compiler
 - Git and network access to fetch pinned dependencies during the first configure
-- ggml 1.3.0, yyjson 0.13.0, and SentencePiece 0.2.1, fetched through CMake
+- ggml 1.3.0, yyjson 0.13.0, and SentencePiece 0.2.3, fetched through CMake
 
 ## Build and test
 
@@ -328,7 +328,9 @@ installation, or binary release packages.
 
 The install includes a CMake package named `pocket-tts-gguf`, its public
 headers, libraries, command-line tools, and the dependencies built by the
-default configuration. A consumer can link the engine and converter targets:
+default configuration. It includes the SentencePiece v0.2.3 shared runtime;
+consumers do not need a separate SentencePiece installation. A consumer can
+link the engine and converter targets:
 
 ```cmake
 find_package(pocket-tts-gguf CONFIG REQUIRED)
@@ -336,7 +338,9 @@ target_link_libraries(my_app PRIVATE pocket-tts::core pocket-tts::converter)
 ```
 
 The package requires CMake package configurations for GGML and yyjson to be
-discoverable alongside the installation or through `CMAKE_PREFIX_PATH`.
+discoverable alongside the installation or through `CMAKE_PREFIX_PATH`. If
+configured with `POCKET_TTS_FETCH_DEPENDENCIES=OFF`, SentencePiece must also be
+available as a CMake package.
 
 The default build creates a static core library. To build the core as a shared
 library for C/FFI consumers, run `pwsh -File build.ps1 -Profile CPU-SHARED`

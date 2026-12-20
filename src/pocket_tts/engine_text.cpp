@@ -1,6 +1,6 @@
 #include "engine_internal.hpp"
+#include "sentencepiece_runtime.hpp"
 
-#include <sentencepiece_processor.h>
 #include <yyjson.h>
 
 #include <algorithm>
@@ -669,7 +669,7 @@ struct HfTokenizer {
 struct Tokenizer::impl {
     bool loaded = false;
     bool is_hf_json = false;
-    sentencepiece::SentencePieceProcessor spm;
+    SentencePieceRuntime spm;
     HfTokenizer hf;
 };
 
@@ -701,7 +701,7 @@ void Tokenizer::load_from_memory(std::span<const std::uint8_t> bytes) {
         return;
     }
 
-    if (!impl_->spm.LoadFromSerializedProto(contents).ok()) {
+    if (!impl_->spm.load_from_serialized_proto(contents)) {
         throw std::runtime_error("Could not load SentencePiece tokenizer from memory buffer.");
     }
     impl_->is_hf_json = false;
@@ -735,7 +735,7 @@ void Tokenizer::load(const std::filesystem::path& path) {
         return;
     }
 
-    if (!impl_->spm.Load(path.string()).ok()) {
+    if (!impl_->spm.load(path.string())) {
         throw std::runtime_error("Could not load SentencePiece tokenizer: " + path.string());
     }
     impl_->is_hf_json = false;
@@ -753,7 +753,7 @@ int Tokenizer::vocab_size() const noexcept {
     if (impl_->is_hf_json) {
         return static_cast<int>(impl_->hf.id_to_piece.size());
     }
-    return impl_->spm.GetPieceSize();
+    return impl_->spm.piece_size();
 }
 
 std::vector<int> Tokenizer::encode(const std::string& text) const {
@@ -764,7 +764,7 @@ std::vector<int> Tokenizer::encode(const std::string& text) const {
         return impl_->hf.encode(text);
     }
     std::vector<int> ids;
-    if (!impl_->spm.Encode(text, &ids).ok()) {
+    if (!impl_->spm.encode(text, ids)) {
         throw std::runtime_error("SentencePiece failed to encode text.");
     }
     return ids;
@@ -779,7 +779,7 @@ std::string Tokenizer::decode(std::span<const int> ids) const {
     }
     std::vector<int> id_vec(ids.begin(), ids.end());
     std::string out;
-    if (!impl_->spm.Decode(id_vec, &out).ok()) {
+    if (!impl_->spm.decode(id_vec, out)) {
         throw std::runtime_error("SentencePiece failed to decode tokens.");
     }
     return out;
