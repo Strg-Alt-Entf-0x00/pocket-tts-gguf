@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "name": "Pocket TTS official Python reference",
+      "directory": "pocket-tts",
+      "repository": "https://github.com/kyutai-labs/pocket-tts.git",
+      "branch": "main",
+      "commit": "796abfa0037a4172e9334566b3cfbf6df8eec240",
+      "submodules": false
+    }
+  ]
+}
