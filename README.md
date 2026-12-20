@@ -644,30 +644,40 @@ because their separate distribution terms have not been resolved.
 The benchmark scripts are developer tools, are not part of CMake, and are not
 included in release packages. They require a local Release build of
 `pocket-tts-generate` plus model, voice, and tokenizer files; they do not
-download model assets or reference sources automatically. Supply the asset
-paths explicitly:
+download model assets automatically. Fetch the official Python reference
+source explicitly before a matched comparison:
+
+```powershell
+.\benchmarks\fetch_reference_sources.ps1
+```
+
+The fetcher checks out the pinned official revision from
+`benchmarks/reference-sources.json` into an ignored local cache. The matched
+runner verifies both the exact commit and a clean source tree before running.
+Supply local asset paths explicitly:
 
 ```powershell
 python benchmarks/benchmark_pocket_tts_native.py `
-  --executable D:/path/to/pocket-tts-generate.exe `
-  --model D:/path/to/model.gguf `
-  --voice D:/path/to/voice.safetensors `
-  --tokenizer D:/path/to/tokenizer.model
+  --executable "<path-to-pocket-tts-generate>" `
+  --model "<path-to-model.gguf>" `
+  --voice "<path-to-voice.safetensors>" `
+  --tokenizer "<path-to-tokenizer.model>"
 
 python benchmarks/benchmark_pocket_tts_matched.py `
-  --native-executable D:/path/to/pocket-tts-generate.exe `
-  --model D:/path/to/model.gguf `
-  --reference-model D:/path/to/reference-model.safetensors `
-  --voice D:/path/to/voice.safetensors `
-  --tokenizer D:/path/to/tokenizer.model `
-  --reference-tokenizer D:/path/to/reference-tokenizer.json `
-  --reference-root D:/path/to/pinned/reference-source
+  --native-executable "<path-to-pocket-tts-generate>" `
+  --model "<path-to-model.gguf>" `
+  --reference-model "<path-to-reference-model.safetensors>" `
+  --voice "<path-to-voice.safetensors>" `
+  --tokenizer "<path-to-tokenizer.model>" `
+  --reference-tokenizer "<path-to-reference-tokenizer.json>"
 ```
 
-The matched comparison requires the official Python reference dependencies and
-an explicitly selected reference source revision. JSON reports, traces, and
-generated WAV files are local outputs; direct them to a local ignored or
-external output directory.
+The matched comparison requires the official Python reference dependencies.
+Reports include raw run records, phase medians, latency distributions,
+artifact hashes, machine metadata, and the pinned reference revision. Output
+folders are unique per run and existing reports or audio files are never
+overwritten. JSON reports, traces, and generated WAV files are local outputs;
+direct explicit output paths to an ignored or external directory.
 
 ## Python reference comparison
 

@@ -12,7 +12,12 @@ release entries.
 - Added public native and matched-reference benchmark scripts under
   `benchmarks/`; model, voice, tokenizer, executable, corpus, and reference-root
   paths are explicit arguments or environment overrides, and benchmark outputs
-  use the ignored local `.data/` directory.
+  use unique local run directories that refuse to overwrite existing files.
+- Pin the official Pocket TTS Python benchmark reference to a verified Git
+  commit and require a clean checkout before running matched comparisons.
+- Add UTC run identifiers, JSON schema metadata, latency percentiles and
+  dispersion, explicit thread counts, and source/artifact provenance to native
+  benchmark reports.
 - Decouple real-model native inference tests from developer-local model
   directories by exposing explicit optional CMake file paths. Add an opt-in,
   non-installed Qt manual workbench that drives the generator CLI and exposes
