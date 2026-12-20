@@ -75,13 +75,17 @@ if(POCKET_TTS_FETCH_DEPENDENCIES)
             endforeach()
         endif()
     endif()
-    FetchContent_Declare(
-        ggml
-        GIT_REPOSITORY https://github.com/ggml-org/ggml.git
-        GIT_TAG 1b7fc2e968acd728a254926a97e673ce375e0942
-        GIT_SHALLOW TRUE
-    )
-    FetchContent_MakeAvailable(ggml)
+    if(NOT TARGET ggml)
+        FetchContent_Declare(
+            ggml
+            GIT_REPOSITORY https://github.com/ggml-org/ggml.git
+            GIT_TAG 1b7fc2e968acd728a254926a97e673ce375e0942
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(ggml)
+    elseif(DEFINED ggml_v1_3_0_SOURCE_DIR)
+        set(ggml_SOURCE_DIR "${ggml_v1_3_0_SOURCE_DIR}")
+    endif()
 
     FetchContent_Declare(
         yyjson
