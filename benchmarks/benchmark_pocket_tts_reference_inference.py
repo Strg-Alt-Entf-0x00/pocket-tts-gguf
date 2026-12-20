@@ -4,18 +4,20 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
 import os
 import platform
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PINNED_REFERENCE_COMMIT = "796abfa0037a4172e9334566b3cfbf6df8eec240"
 
 import scipy.io.wavfile
 import torch
@@ -51,7 +53,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=PROJECT_ROOT / ".data" / "reference-output.wav",
+        default=None,
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--temperature", type=float, default=0.3)
@@ -74,7 +76,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--reference-root",
         type=Path,
-        default=PROJECT_ROOT / ".reference_codes" / "pocket-tts-main",
+        default=PROJECT_ROOT
+        / ".builds"
+        / "benchmark-deps"
+        / "references"
+        / "pocket-tts",
     )
     return parser.parse_args()
 
@@ -108,6 +114,37 @@ def source_tree_sha256(root: Path) -> str:
         digest.update(content)
     return digest.hexdigest()
 
+def verify_reference_checkout(reference_root: Path) -> str:
+    try:
+        commit = subprocess.run(
+            ["git", "-C", str(reference_root), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(reference_root),
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        raise RuntimeError("Could not verify the pinned Pocket TTS reference checkout.") from error
+    if commit != PINNED_REFERENCE_COMMIT:
+        raise RuntimeError(
+            "Pocket TTS reference must be at pinned revision "
+            f"{PINNED_REFERENCE_COMMIT}, found {commit}."
+        )
+    if status:
+        raise RuntimeError("Pinned Pocket TTS reference checkout is not clean.")
+    return commit
 
 def make_config(
     model: Path,
@@ -121,7 +158,14 @@ def make_config(
         import yaml
 
         config_path = (
-            (reference_root or PROJECT_ROOT / "reference_codes" / "pocket-tts-main")
+            (
+                reference_root
+                or PROJECT_ROOT
+                / ".builds"
+                / "benchmark-deps"
+                / "references"
+                / "pocket-tts"
+            )
             / "pocket_tts"
             / "config"
             / f"{language}.yaml"
@@ -255,7 +299,40 @@ def main() -> int:
     if not args.reference_root.is_dir():
         print("Reference implementation root is missing.", file=sys.stderr)
         return 2
+    try:
+        reference_commit = verify_reference_checkout(args.reference_root)
+    except RuntimeError as error:
+        print(str(error), file=sys.stderr)
+        return 2
     sys.path.insert(0, str(args.reference_root))
+
+    run_started = datetime.now(timezone.utc)
+    if args.output is None:
+        run_id = run_started.strftime("%Y%m%dT%H%M%S%fZ")
+        args.output = (
+            PROJECT_ROOT
+            / ".data"
+            / "benchmarks"
+            / "pocket-tts-reference"
+            / run_id
+            / "reference.wav"
+        )
+    else:
+        args.output = args.output.resolve()
+    trace_paths = [
+        path
+        for path in (
+            args.output,
+            args.flow_prompt_trace,
+            args.flow_sampler_trace,
+            args.mimi_transformer_trace,
+        )
+        if path is not None
+    ]
+    existing_output = next((path for path in trace_paths if path.exists()), None)
+    if existing_output is not None:
+        print(f"Refusing to overwrite benchmark output: {existing_output}", file=sys.stderr)
+        return 2
 
     for required in (args.model, args.voice, args.tokenizer):
         if not required.is_file():
@@ -267,15 +344,11 @@ def main() -> int:
             "model_sha256": sha256(args.model),
             "voice_sha256": sha256(args.voice),
             "tokenizer_sha256": sha256(args.tokenizer),
-        }
-        if (
-            args.flow_prompt_trace is not None
-            or args.flow_sampler_trace is not None
-            or args.mimi_transformer_trace is not None
-        ):
-            artifact_hashes["reference_source_sha256"] = source_tree_sha256(
+            "reference_source_commit": reference_commit,
+            "reference_source_sha256": source_tree_sha256(
                 args.reference_root / "pocket_tts"
-            )
+            ),
+        }
 
         from pocket_tts.models.tts_model import TTSModel
         from pocket_tts.utils.config import Config
@@ -532,7 +605,12 @@ def main() -> int:
     duration = samples.shape[-1] / model.sample_rate
     rtf = duration / elapsed if elapsed > 0 else 0.0
     metrics = {
-        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "schema_version": 1,
+        "benchmark": "pocket-tts.reference-inference",
+        "run_id": run_started.strftime("%Y%m%dT%H%M%S%fZ"),
+        "generated_at_utc": datetime.now(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z"),
         "samples": int(samples.shape[-1]),
         "sample_rate": int(model.sample_rate),
         "audio_seconds": duration,
