@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -42,7 +43,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=project_root / ".data" / "native-benchmark.json",
+        default=None,
     )
     parser.add_argument(
         "--executable",
@@ -50,6 +51,7 @@ def parse_args() -> argparse.Namespace:
         default=default_executable,
     )
     parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--threads", type=int, default=os.cpu_count() or 1)
     model_override = os.environ.get("POCKET_TTS_NATIVE_MODEL")
     if model_override:
         default_model = Path(model_override)
@@ -91,9 +93,52 @@ def sha256(path: Path) -> str:
             digest.update(chunk)
     return digest.hexdigest()
 
+def source_revision(project_root: Path) -> tuple[str, str]:
+    commit = subprocess.run(
+        ["git", "-C", str(project_root), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if commit.returncode != 0:
+        return "unavailable", "unavailable"
+    status = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(project_root),
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if status.returncode != 0:
+        return commit.stdout.strip(), "unavailable"
+    return commit.stdout.strip(), str(bool(status.stdout.strip())).lower()
+
+
+def latency_summary(values: list[float]) -> dict[str, float | int]:
+    ordered = sorted(values)
+    if not ordered:
+        raise ValueError("Latency summary requires at least one sample.")
+    p95_rank = max(1, math.ceil(0.95 * len(ordered)))
+    return {
+        "count": len(ordered),
+        "mean_seconds": statistics.fmean(ordered),
+        "median_seconds": statistics.median(ordered),
+        "p95_nearest_rank_seconds": ordered[p95_rank - 1],
+        "min_seconds": ordered[0],
+        "max_seconds": ordered[-1],
+        "population_stddev_seconds": statistics.pstdev(ordered),
+    }
+
 
 def main() -> int:
     args = parse_args()
+    project_root = Path(__file__).resolve().parents[1]
     if args.samples < 1:
         print("Sample count must be at least 1.", file=sys.stderr)
         return 2
@@ -102,6 +147,9 @@ def main() -> int:
         return 2
     if args.frames_after_eos is not None and args.frames_after_eos < 0:
         print("Frames after EOS cannot be negative.", file=sys.stderr)
+        return 2
+    if args.threads < 1:
+        print("Thread count must be at least 1.", file=sys.stderr)
         return 2
     if (
         not args.executable.is_file()
@@ -112,12 +160,43 @@ def main() -> int:
         print("The executable or a required model artifact is missing.", file=sys.stderr)
         return 2
 
+    started_at = datetime.now(timezone.utc)
+    run_id = started_at.strftime("%Y%m%dT%H%M%S%fZ")
+    if args.output is None:
+        args.output = (
+            project_root
+            / ".data"
+            / "benchmarks"
+            / "pocket-tts-native"
+            / run_id
+            / "report.json"
+        )
+    else:
+        args.output = args.output.resolve()
+    output_paths = [
+        args.output,
+        *[
+            args.output.with_name(f"{args.output.stem}_{index + 1:02d}.wav")
+            for index in range(args.samples)
+        ],
+    ]
+    existing_output = next((path for path in output_paths if path.exists()), None)
+    if existing_output is not None:
+        print(
+            f"Refusing to overwrite benchmark output: {existing_output}",
+            file=sys.stderr,
+        )
+        return 2
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+
     hashes = {
+        "native_executable_sha256": sha256(args.executable),
         "model_sha256": sha256(args.model),
         "voice_sha256": sha256(args.voice),
         "tokenizer_sha256": sha256(args.tokenizer),
     }
     environment = os.environ.copy()
+    environment["OMP_NUM_THREADS"] = str(args.threads)
     if args.backend == "cuda":
         environment["NVIDIA_TF32_OVERRIDE"] = "0"
     generation_config = {
@@ -131,6 +210,7 @@ def main() -> int:
         "max_tokens": args.max_tokens,
         "frames_after_eos": args.frames_after_eos,
         "backend": args.backend,
+        "threads": args.threads,
         "nvidia_tf32_override": environment.get("NVIDIA_TF32_OVERRIDE"),
     }
     runs = []
@@ -141,6 +221,8 @@ def main() -> int:
             str(args.executable),
             "--backend",
             args.backend,
+            "--threads",
+            str(args.threads),
             "--model",
             str(args.model),
             "--tokenizer",
@@ -291,8 +373,38 @@ def main() -> int:
         for run in runs
         if run["stage_seconds"]["total_generation_seconds"] > 0
     )
+    summary["wall_latency_seconds"] = latency_summary(
+        [run["wall_seconds"] for run in runs]
+    )
+    summary["generation_latency_seconds"] = latency_summary(
+        [run["stage_seconds"]["total_generation_seconds"] for run in runs]
+    )
+    completed_at = datetime.now(timezone.utc)
+    source_commit, source_dirty = source_revision(project_root)
     result = {
-        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "schema_version": 1,
+        "benchmark": "pocket-tts.native-inference",
+        "run_id": run_id,
+        "started_at_utc": started_at.isoformat(timespec="milliseconds").replace(
+            "+00:00", "Z"
+        ),
+        "completed_at_utc": completed_at.isoformat(timespec="milliseconds").replace(
+            "+00:00", "Z"
+        ),
+        "generated_at": completed_at.isoformat(timespec="seconds").replace(
+            "+00:00", "Z"
+        ),
+        "workload": {
+            "generation_config": generation_config,
+            "samples": args.samples,
+            "warmups": 0,
+            "fresh_process_per_sample": True,
+        },
+        "software": {
+            "source_revision": source_commit,
+            "source_tree_dirty": source_dirty,
+        },
+        "inputs": hashes,
         "sample_count": args.samples,
         "generation_config": generation_config,
         "artifacts": hashes,
@@ -305,11 +417,12 @@ def main() -> int:
         "runs": runs,
         "summary": summary,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(
-        json.dumps(result, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    try:
+        with args.output.open("x", encoding="utf-8", newline="\n") as report_file:
+            report_file.write(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+    except FileExistsError:
+        print(f"Refusing to overwrite benchmark report: {args.output}", file=sys.stderr)
+        return 2
     print(json.dumps(result["summary"], indent=2))
     return 0
 
